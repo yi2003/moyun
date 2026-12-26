@@ -19,6 +19,7 @@ export const Snow = icon(
   <path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.8 4.6 12 6.8l2.2-2.2M9.8 19.4l2.2-2.2 2.2 2.2M4 11l3-.8-.8-3M20 13l-3 .8.8 3M20 11l-3-.8.8-3M4 13l3 .8-.8 3" />,
 );
 export const Play = icon(<path d="M8 5.5v13l10.5-6.5z" />);
+export const Record = icon(<><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.5" fill="currentColor" /></>);
 export const Stop = icon(<rect x="7" y="7" width="10" height="10" rx="1" />);
 export const Share = icon(<path d="M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6" />);
 export const Gallery = icon(<path d="M5 3v18M19 3v18M5 6h14M5 18h14M9 10h6M9 14h4" />);

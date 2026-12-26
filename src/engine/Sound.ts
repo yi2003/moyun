@@ -7,6 +7,7 @@ export class Sound {
   private brushGain!: GainNode;
   private brushFilter!: BiquadFilterNode;
   private nextGurgle = 0;
+  private tap: MediaStreamAudioDestinationNode | null = null;
 
   constructor(private muted: boolean) {}
 
@@ -22,10 +23,22 @@ export class Sound {
     if (this.ctx) this.master.gain.setTargetAtTime(muted ? 0 : 0.8, this.ctx.currentTime, 0.05);
   }
 
+  /** What the user hears, as a track for recording. Follows mute; call from a user gesture. */
+  capture(): MediaStreamTrack | null {
+    if (!this.ctx) this.build();
+    if (!this.ctx) return null;
+    if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
+    if (!this.tap) {
+      this.tap = new MediaStreamAudioDestinationNode(this.ctx);
+      this.master.connect(this.tap);
+    }
+    return this.tap.stream.getAudioTracks()[0] ?? null;
+  }
+
   private build() {
     if (typeof AudioContext === 'undefined') return;
     const ctx = (this.ctx = new AudioContext());
-    this.master = new GainNode(ctx, { gain: 0.8 });
+    this.master = new GainNode(ctx, { gain: this.muted ? 0 : 0.8 });
     this.master.connect(ctx.destination);
 
     const noise = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
@@ -94,5 +107,6 @@ export class Sound {
   dispose() {
     void this.ctx?.close().catch(() => {});
     this.ctx = null;
+    this.tap = null;
   }
 }

@@ -107,8 +107,6 @@ export class Snow {
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-
     // 1. Move flakes.
     p.flakes.use({
       uField: this.field.read.tex,
@@ -120,6 +118,8 @@ export class Snow {
       uDt: DT,
       uSpawn: on,
     });
+    // The last target may be one of the textures read here, which WebGL rejects as a feedback loop.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindVertexArray(this.vaos[this.cur]);
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.feedback);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, this.buffers[1 - this.cur]);

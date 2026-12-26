@@ -1,7 +1,7 @@
 import { createContext, UnsupportedError, type Formats, type GL, type PxRect } from '../gl/gl';
 import { DOMAIN } from '../gl/fluid.glsl';
 import { BrushEngine } from './BrushEngine';
-import { download, encodeImage, fileName, SheetRecorder, videoMime, type VideoFormat } from './exporter';
+import { download, encodeImage, fileName, liveFormat, SheetRecorder, videoMime, type VideoFormat } from './exporter';
 import { Fluid } from './Fluid';
 import { getArtwork, pack, putArtwork, unpack, type Artwork } from './gallery';
 import { InkPaper, type Patch } from './InkPaper';
@@ -34,6 +34,8 @@ export interface StudioState {
   /** The stone is being dragged. */
   dragging: boolean;
   replay: { progress: number; speed: Speed; recording: boolean } | null;
+  /** Whole seconds of live writing recorded so far, or null when not recording. */
+  recording: number | null;
   layout: Layout;
 }
 
@@ -97,6 +99,9 @@ export class Studio {
 
   private gesture: Gesture | null = null;
   private replay: Replay | null = null;
+  /** Records live writing; a replay being exported has its own. */
+  private recorder: SheetRecorder | null = null;
+  private recorded = 0;
   private dabs = new DabBuffer();
   private drag = { x: 0, y: 0 };
   private lift = 0;
@@ -138,6 +143,7 @@ export class Studio {
       writing: false,
       dragging: false,
       replay: null,
+      recording: null,
       layout,
     };
     try {
@@ -234,7 +240,7 @@ export class Studio {
   };
 
   private refitBlank() {
-    if (this.strokes.length || this.undos.length || this.redos.length || this.gesture || this.replay) return;
+    if (this.strokes.length || this.undos.length || this.redos.length || this.gesture || this.replay || this.recorder) return;
     this.set({ layout: this.measure(this.state.collapsed, null) });
     const { area } = this.state.layout;
     if (Math.round(area.w) !== this.ink.w || Math.round(area.h) !== this.ink.h) this.newSheet();
@@ -260,11 +266,16 @@ export class Studio {
       cancelAnimationFrame(this.raf);
       this.gesture = null;
       this.replay = null;
+      this.stopRecording();
       this.set({ status: 'lost', writing: false, replay: null });
     }, { signal });
     canvas.addEventListener('webglcontextrestored', () => this.recover(), { signal });
     this.resizer.observe(this.host);
-    document.addEventListener('visibilitychange', () => document.hidden && this.quiet(), { signal });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.quiet();
+      else this.lastFrame = 0;
+      this.recorder?.setPaused(document.hidden);
+    }, { signal });
   }
 
   /** The GPU was reset: rebuild every resource and redraw the strokes from their recording. */
@@ -293,6 +304,7 @@ export class Studio {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.refit);
     this.replay?.recorder?.cancel();
+    this.recorder?.cancel();
     this.sound.dispose();
     this.gl?.getExtension('WEBGL_lose_context')?.loseContext();
     this.canvas.remove();
@@ -609,7 +621,7 @@ export class Studio {
   }
 
   startReplay(speed: Speed = this.state.replay?.speed ?? 1, format?: VideoFormat): Promise<Blob | null> {
-    if (!this.strokes.length || this.gesture || this.replay) return Promise.resolve(null);
+    if (!this.strokes.length || this.gesture || this.replay || this.recorder) return Promise.resolve(null);
     const replay = new Replay(this.strokes, speed, this.ink.takeCurrent(this.ink.full));
     this.replay = replay;
     this.ink.clear();
@@ -652,6 +664,38 @@ export class Studio {
     }
   }
 
+  // ------------------------------------------------------------------ recording
+
+  /** Films the sheet with sound while the user writes. Resolves once stopped: true if a video was saved. */
+  async record(): Promise<boolean> {
+    const format = liveFormat();
+    if (!format || this.recorder || this.replay || this.state.status !== 'ready') return false;
+    const r = this.ratio;
+    const { paper } = this.state.layout;
+    const recorder = new SheetRecorder(format, videoMime(format, true)!, paper.w * r, paper.h * r, this.sound.capture());
+    this.recorder = recorder;
+    this.recorded = 0;
+    this.set({ recording: 0 });
+    try {
+      const blob = await recorder.done;
+      if (!blob.size) return false;
+      download(blob, fileName(format));
+      return true;
+    } finally {
+      // Still set if the browser ended the recording by itself.
+      if (this.recorder === recorder) this.stopRecording();
+    }
+  }
+
+  stopRecording() {
+    const r = this.recorder;
+    if (!r) return;
+    this.recorder = null;
+    this.set({ recording: null });
+    r.finish().catch(() => {}); // record() reports it
+    this.refitBlank();
+  }
+
   // ------------------------------------------------------------------ files
 
   exportPNG(): Promise<Blob> {
@@ -692,6 +736,7 @@ export class Studio {
   }
 
   async open(id: string) {
+    this.stopRecording(); // the next sheet may have another shape
     const a: Artwork | undefined = await getArtwork(id);
     if (!a) throw new Error('Artwork not found');
     const data = await unpack(a.state);
@@ -770,6 +815,14 @@ export class Studio {
     this.stirSpeed *= Math.exp(-dt * 7);
     if (this.stirSpeed < 0.01) this.stirSpeed = 0;
 
+    if (this.recorder) {
+      // Film every frame, so pauses between strokes keep their length.
+      this.dirty = true;
+      this.recorded += elapsed;
+      const seconds = Math.floor(this.recorded);
+      if (seconds !== this.state.recording) this.set({ recording: seconds });
+    }
+
     const rippling = now / 1000 - this.scene.drops[0].t < 3;
     if (busy || this.dirty || rippling) {
       this.dirty = false;
@@ -792,14 +845,14 @@ export class Studio {
       canvas.width = w;
       canvas.height = h;
     }
-    const recorder = this.replay?.recorder;
+    const exporting = this.replay?.recorder;
     this.scene.render({
       layout, ratio, canvasW: w, canvasH: h,
       ink: this.ink, snow: this.snow, fluid: this.fluid,
       dilute: water, light: this.light, time: now / 1000, lift: this.lift,
-      hideStone: !!recorder,
+      hideStone: !!exporting,
     });
-    recorder?.capture(canvas, layout.paper, ratio);
+    (exporting ?? this.recorder)?.capture(canvas, layout.paper, ratio);
   }
 
   /** Keeps a resting brush alive: no pointer events arrive, but ink still pools under it. */

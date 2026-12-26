@@ -138,6 +138,10 @@
     background: linear-gradient(var(--color-seal), var(--color-seal)) center / calc(100% - 4px) 32px no-repeat;
     border-radius: 7px;
   }
+  .chip.record[aria-pressed='true'] {
+    color: #fff6e6;
+    background: var(--color-seal);
+  }
   .swatch {
     width: 20px;
     height: 24px;

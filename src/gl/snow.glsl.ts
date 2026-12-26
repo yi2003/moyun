@@ -76,6 +76,7 @@ void main() {
   vec4 a = aA, b = aB;
   vec2 rnd = hash22(vec2(a.w * 913.7 + floor(uTime * 60.0) * 0.73, a.w * 217.3 + uTime));
   if (b.x == 3.0) {
+    // rnd.x picks the column below, so it cannot also decide the moment.
     if (uSpawn > 0.5 && rnd.y < 0.02) b.x = 1.0;
   }
   if (b.x == 1.0) {

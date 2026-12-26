@@ -7,9 +7,19 @@ const CANDIDATES: Record<VideoFormat, string[]> = {
   mp4: ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'],
 };
 
-export function videoMime(format: VideoFormat): string | null {
+const AUDIO: Record<VideoFormat, string[]> = { webm: ['opus'], mp4: ['mp4a.40.2', 'opus'] };
+
+export function videoMime(format: VideoFormat, sound = false): string | null {
   if (typeof MediaRecorder === 'undefined' || !('captureStream' in HTMLCanvasElement.prototype)) return null;
-  return CANDIDATES[format].find((m) => MediaRecorder.isTypeSupported(m)) ?? null;
+  const types = CANDIDATES[format].flatMap((m) =>
+    sound && m.includes('codecs=') ? AUDIO[format].map((a) => `${m},${a}`) : [m],
+  );
+  return types.find((m) => MediaRecorder.isTypeSupported(m)) ?? null;
+}
+
+/** Format for recording live writing: MP4 plays and seeks in more places, WebM is the fallback. */
+export function liveFormat(): VideoFormat | null {
+  return (['mp4', 'webm'] as const).find((f) => videoMime(f, true)) ?? null;
 }
 
 export function fileName(ext: string) {
@@ -38,26 +48,30 @@ export function encodeImage(image: ImageData, type: string, quality?: number): P
   );
 }
 
-/** Records the sheet's area of the live canvas while a replay runs. */
+/** Records the sheet's area of the live canvas, during a replay or while the user writes. */
 export class SheetRecorder {
   private canvas = document.createElement('canvas');
   private ctx: CanvasRenderingContext2D;
   private recorder: MediaRecorder;
   private chunks: Blob[] = [];
-  private done: Promise<Blob>;
+  /** The finished video, once the recorder stops for whatever reason. */
+  readonly done: Promise<Blob>;
 
   constructor(
     readonly format: VideoFormat,
     mime: string,
     width: number,
     height: number,
+    sound?: MediaStreamTrack | null,
   ) {
     // Encoders want even dimensions; 1920 on the long edge is plenty for sharing.
     const k = Math.min(1, 1920 / Math.max(width, height));
     this.canvas.width = Math.round((width * k) / 2) * 2;
     this.canvas.height = Math.round((height * k) / 2) * 2;
     this.ctx = this.canvas.getContext('2d', { alpha: false })!;
-    this.recorder = new MediaRecorder(this.canvas.captureStream(60), {
+    const stream = this.canvas.captureStream(60);
+    if (sound) stream.addTrack(sound);
+    this.recorder = new MediaRecorder(stream, {
       mimeType: mime,
       videoBitsPerSecond: 12_000_000,
     });
@@ -76,6 +90,12 @@ export class SheetRecorder {
       0, 0, this.canvas.width, this.canvas.height,
     );
     if (this.recorder.state === 'inactive') this.recorder.start(1000);
+  }
+
+  /** Leaves a hidden tab's dead time out of the video. */
+  setPaused(paused: boolean) {
+    if (paused && this.recorder.state === 'recording') this.recorder.pause();
+    else if (!paused && this.recorder.state === 'paused') this.recorder.resume();
   }
 
   finish(): Promise<Blob> {

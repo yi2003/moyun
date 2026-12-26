@@ -3,7 +3,7 @@ import { Studio, type StudioState } from '../engine/Studio';
 import { STONE_HALF } from '../engine/layout';
 import { Gallery } from './Gallery';
 import { Fold } from './icons';
-import { ReplayBar, Toolbar } from './Toolbar';
+import { RecordButton, ReplayBar, Toolbar } from './Toolbar';
 
 export function App() {
   const host = useRef<HTMLDivElement>(null);
@@ -65,6 +65,14 @@ function Table({ studio }: { studio: Studio }) {
     <>
       {!layout.stone.hidden && state.hint && !state.replay && <DipHint state={state} />}
       {!state.replay && <StoneToggle studio={studio} state={state} />}
+      {!state.replay && layout.portrait && (
+        // The narrow toolbar is full, so this sits opposite the inkstone toggle.
+        <RecordButton
+          studio={studio} state={state} say={say}
+          className={`chip grid h-11 w-11 place-items-center ${state.writing || state.dragging ? 'pointer-events-none opacity-0' : ''}`}
+          style={layout.stone.hidden ? { left: 16, top: layout.area.y + layout.area.h - 52 } : { left: 10, top: layout.stone.cy - 22 }}
+        />
+      )}
       <BrushCursor studio={studio} state={state} />
       {state.replay ? (
         <ReplayBar studio={studio} state={state} />

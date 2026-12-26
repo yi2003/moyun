@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { fileName, videoMime, type VideoFormat } from '../engine/exporter';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { fileName, liveFormat, videoMime, type VideoFormat } from '../engine/exporter';
 import type { Studio, StudioState } from '../engine/Studio';
 import { BRUSHES, PAPERS, type BrushId, type PaperId, type Speed } from '../engine/types';
 import * as I from './icons';
@@ -12,6 +12,7 @@ interface Props {
 export function Toolbar({ studio, state, onGallery, say }: Props & { onGallery: () => void; say: (t: string) => void }) {
   const portrait = state.layout.portrait;
   const quiet = state.writing || state.dragging;
+  const filming = state.recording !== null;
   const load = Math.round(state.load * 100);
 
   const brushes = (
@@ -72,9 +73,10 @@ export function Toolbar({ studio, state, onGallery, say }: Props & { onGallery: 
   );
   const output = (
     <Group label="作品 Artwork">
-      <Tool label="书写回放 Replay" disabled={!state.hasInk} onClick={() => void studio.startReplay()}><I.Play /></Tool>
-      <ExportMenu studio={studio} disabled={!state.hasInk} say={say} />
-      <Tool label="作品集 Gallery" onClick={onGallery}><I.Gallery /></Tool>
+      {!portrait && <RecordButton studio={studio} state={state} say={say} className="tool tool-icon" />}
+      <Tool label="书写回放 Replay" disabled={!state.hasInk || filming} onClick={() => void studio.startReplay()}><I.Play /></Tool>
+      <ExportMenu studio={studio} disabled={!state.hasInk || filming} say={say} />
+      <Tool label="作品集 Gallery" disabled={filming} onClick={onGallery}><I.Gallery /></Tool>
       <Tool label={state.muted ? '开启声音 Unmute' : '静音 Mute'} onClick={() => studio.toggleMuted()}>
         {state.muted ? <I.SoundOff /> : <I.SoundOn />}
       </Tool>
@@ -108,6 +110,32 @@ function Tool(p: { label: string; pressed?: boolean; disabled?: boolean; onClick
   return (
     <button className="tool tool-icon" aria-label={p.label} title={p.label} aria-pressed={p.pressed} disabled={p.disabled} onClick={p.onClick}>
       {p.children}
+    </button>
+  );
+}
+
+/** Starts and stops a video of the writing as it happens. */
+export function RecordButton({ studio, state, say, className, style }: Props & {
+  say: (t: string) => void;
+  className: string;
+  style?: CSSProperties;
+}) {
+  if (!liveFormat()) return null;
+  const s = state.recording;
+  const label = s === null ? '录制书写 Record my writing' : '停止并保存录制 Stop and save the recording';
+  const toggle = () => {
+    if (s !== null) return studio.stopRecording();
+    studio.record().then(
+      (saved) => say(saved ? '视频已保存 Video saved' : '录制失败 Recording failed'),
+      (e: unknown) => {
+        console.warn(e);
+        say('录制失败 Recording failed');
+      },
+    );
+  };
+  return (
+    <button className={`${className} record`} style={style} aria-label={label} title={label} aria-pressed={s !== null} onClick={toggle}>
+      {s === null ? <I.Record /> : <span className="text-xs tabular-nums">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>}
     </button>
   );
 }
