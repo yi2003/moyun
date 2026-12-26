@@ -73,7 +73,6 @@ function Table({ studio }: { studio: Studio }) {
           style={layout.stone.hidden ? { left: 16, top: layout.area.y + layout.area.h - 52 } : { left: 10, top: layout.stone.cy - 22 }}
         />
       )}
-      <BrushCursor studio={studio} state={state} />
       {state.replay ? (
         <ReplayBar studio={studio} state={state} />
       ) : (
@@ -150,45 +149,6 @@ function StoneToggle({ studio, state }: { studio: Studio; state: StudioState }) 
     >
       <Fold size={16} />
     </button>
-  );
-}
-
-/** A brush seen at a slant, its tip on the pointer. Studio moves it. */
-function BrushCursor({ studio, state }: { studio: Studio; state: StudioState }) {
-  const r = Studio.brushPixels(state);
-  const k = 0.5 + r / 26;
-  const ink = `rgb(14 12 13 / ${1 - state.water * 0.55})`;
-  const wet = 0.25 + state.load * 0.75;
-  return (
-    <div
-      ref={(el) => {
-        studio.cursor = el;
-      }}
-      className="pointer-events-none absolute top-0 left-0 opacity-0 will-change-transform"
-      aria-hidden="true"
-    >
-      <svg
-        width="60" height="260" viewBox="-30 -258 60 260"
-        className="absolute overflow-visible"
-        style={{ left: 0, top: 0, transformOrigin: '0 0', transform: `scale(${Math.min(k, 2)}) rotate(24deg) translate(-30px, -258px)` }}
-      >
-        <defs>
-          <linearGradient id="shaft" x1="0" x2="1">
-            <stop offset="0" stopColor="#4a2a14" /><stop offset=".35" stopColor="#c08a52" />
-            <stop offset=".6" stopColor="#8a5a2e" /><stop offset="1" stopColor="#3a1f0e" />
-          </linearGradient>
-          <linearGradient id="ferrule" x1="0" x2="1">
-            <stop offset="0" stopColor="#15100e" /><stop offset=".35" stopColor="#6b625c" /><stop offset="1" stopColor="#120d0b" />
-          </linearGradient>
-        </defs>
-        <path d="M0 0C-3-8-8-16-7.5-27-7-36-5-42-4.6-46h9.2C5-42 7-36 7.5-27 8-16 3-8 0 0z" fill="#d9c6a2" />
-        <path d="M0 0C-3-8-8-16-7.5-27-7-36-5-42-4.6-46h9.2C5-42 7-36 7.5-27 8-16 3-8 0 0z" fill={ink} opacity={wet} />
-        <path d="M-2.5-10c-2-6-3-12-2.4-20" stroke="#fff" strokeOpacity={state.load * 0.35} strokeWidth="1.2" fill="none" strokeLinecap="round" />
-        <path d="M-4.8-46h9.6l.8-13h-11.2z" fill="url(#ferrule)" />
-        <path d="M-4.4-59h8.8L3.6-246h-7.2z" fill="url(#shaft)" />
-        <path d="M-3.6-246h7.2l-.6-5a3 3 0 0 0-6 0z" fill="#1c120d" />
-      </svg>
-    </div>
   );
 }
 

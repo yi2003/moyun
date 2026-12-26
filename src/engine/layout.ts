@@ -86,6 +86,23 @@ export function computeLayout(
   return { vw, vh, portrait, area, paper, stone, dish };
 }
 
+/** The smallest rectangle of the given aspect ratio around `r`, with the same centre. */
+export function widen(r: Rect, aspect: number): Rect {
+  const w = Math.max(r.w, r.h * aspect);
+  const h = Math.max(r.h, r.w / aspect);
+  return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
+}
+
+/** Both rectangles, out to whole pixels. */
+export function union(a: Rect, b: Rect): Rect {
+  // The slack keeps rounding errors from adding a pixel.
+  const x = Math.min(a.x, Math.floor(b.x + 1e-3));
+  const y = Math.min(a.y, Math.floor(b.y + 1e-3));
+  const x1 = Math.max(a.x + a.w, Math.ceil(b.x + b.w - 1e-3));
+  const y1 = Math.max(a.y + a.h, Math.ceil(b.y + b.h - 1e-3));
+  return { x, y, w: x1 - x, h: y1 - y };
+}
+
 /** Matches sdBasin() in GLSL: negative inside the carved well. Input in stone units. */
 export function basinDistance(x: number, y: number): number {
   const hall = Math.hypot(x, y - 32) - 84;

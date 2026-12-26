@@ -25,8 +25,6 @@ export class Replay {
   private engine: BrushEngine | null = null;
   private starts: number[] = [];
   private total: number;
-  /** Where the brush is, for drawing the cursor; null while lifted. */
-  position: { x: number; y: number } | null = null;
 
   constructor(
     private strokes: readonly Stroke[],
@@ -55,6 +53,29 @@ export class Replay {
     return this.index >= this.strokes.length && this.t > this.total + SETTLE;
   }
 
+  /** Where the brush is, in paper units: writing, or on its way to the next stroke. Null after the last. */
+  get brush(): { x: number; y: number; stroke: Stroke; load: number; press: number | null } | null {
+    const stroke = this.strokes[this.index];
+    if (!stroke) return null;
+    const { engine, point } = this;
+    const at = (s: Stroke, i: number) => readSample(s.points, i);
+    const between = (a: Sample, b: Sample, k: number) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+    const local = this.t - this.starts[this.index];
+    if (engine && point) {
+      const a = at(stroke, point - 1);
+      const b = at(stroke, Math.min(point, stroke.points.length / SAMPLE_STRIDE - 1));
+      const k = b.t > a.t ? Math.min(1, (local - a.t) / (b.t - a.t)) : 0;
+      return { ...between(a, b, k), stroke, load: engine.load, press: engine.press };
+    }
+    const next = at(stroke, 0);
+    const prev = this.strokes[this.index - 1];
+    if (!prev) return { x: next.x, y: next.y, stroke, load: stroke.load, press: null };
+    const last = at(prev, prev.points.length / SAMPLE_STRIDE - 1);
+    const gap = this.starts[this.index] - this.starts[this.index - 1] - last.t;
+    const k = Math.min(1, Math.max(0, 1 + local / Math.max(gap, 1)));
+    return { ...between(last, next, k * k * (3 - 2 * k)), stroke, load: stroke.load, press: null };
+  }
+
   advance(ms: number, out: DabBuffer) {
     this.t += ms * this.speed;
     while (this.index < this.strokes.length) {
@@ -67,13 +88,11 @@ export class Replay {
         const q = readSample(s.points, this.point);
         if (q.t > local) break;
         this.engine.push(q);
-        this.position = q;
         this.point++;
       }
       if (this.point < n) break;
       this.engine.end();
       this.engine = null;
-      this.position = null;
       this.point = 0;
       this.index++;
     }

@@ -3,9 +3,10 @@ import { DOMAIN } from '../gl/fluid.glsl';
 import { BrushEngine } from './BrushEngine';
 import { download, encodeImage, fileName, liveFormat, SheetRecorder, videoMime, type VideoFormat } from './exporter';
 import { Fluid } from './Fluid';
+import { HeldBrush } from './HeldBrush';
 import { getArtwork, pack, putArtwork, unpack, type Artwork } from './gallery';
 import { InkPaper, type Patch } from './InkPaper';
-import { basinDistance, computeLayout, DISH_RADIUS, STONE_HALF, toStone, type Layout } from './layout';
+import { basinDistance, computeLayout, DISH_RADIUS, STONE_HALF, toStone, union, widen, type Layout, type Rect } from './layout';
 import { drawStroke, Replay, strokeDuration } from './Replay';
 import { Scene } from './Scene';
 import { Snow } from './Snow';
@@ -105,6 +106,8 @@ export class Studio {
   private dabs = new DabBuffer();
   private drag = { x: 0, y: 0 };
   private lift = 0;
+  /** The brush the user sees, on screen and in videos. */
+  private held = new HeldBrush();
   private light: [number, number] = [0, 0];
   private stirSpeed = 0;
   private penSeen = 0;
@@ -115,16 +118,14 @@ export class Studio {
   private slow = { ema: FRAME, frames: 0 };
   private dirty = true;
   private refit = 0;
+  private placed = '';
   private resizer = new ResizeObserver(() => this.onResize());
-
-  /** Element that follows the pointer as the visible brush. */
-  cursor: HTMLElement | null = null;
 
   constructor(private host: HTMLElement) {
     const prefs = loadPrefs();
     this.sound = new Sound(prefs.muted);
     this.canvas = document.createElement('canvas');
-    this.canvas.className = 'block h-full w-full touch-none select-none';
+    this.canvas.className = 'absolute top-0 left-0 h-full w-full touch-none select-none';
     host.append(this.canvas);
     const layout = this.measure(prefs.collapsed, null);
     this.state = {
@@ -256,7 +257,7 @@ export class Studio {
     on('pointerup', this.onUp);
     on('pointercancel', this.onUp);
     on('lostpointercapture', this.onUp);
-    on('pointerleave', () => this.showCursor(null));
+    on('pointerleave', () => !this.gesture && !this.replay && this.held.release());
     on('contextmenu', (e) => e.preventDefault());
     // iOS still starts selections and scroll gestures from touch events.
     on('touchstart', (e) => e.preventDefault());
@@ -266,6 +267,7 @@ export class Studio {
       cancelAnimationFrame(this.raf);
       this.gesture = null;
       this.replay = null;
+      this.held.drop();
       this.stopRecording();
       this.set({ status: 'lost', writing: false, replay: null });
     }, { signal });
@@ -364,10 +366,11 @@ export class Studio {
     const { vw, vh } = this.state.layout;
     this.light = [(e.clientX / vw) * 2 - 1, (e.clientY / vh) * 2 - 1];
     if (this.state.paper === 2) this.dirty = true;
-    this.updateCursor(e);
     const g = this.gesture;
+    // A second finger or a resting palm must not pull the brush away.
+    if (g && e.pointerId !== (g.kind === 'write' ? g.live.pointer : g.pointer)) return;
+    this.updateCursor(e);
     if (!g) return;
-    if (e.pointerId !== (g.kind === 'write' ? g.live.pointer : g.pointer)) return;
     e.preventDefault();
     if (e.pointerType === 'pen') this.penSeen = e.timeStamp;
     const coalesced = e.getCoalescedEvents?.() ?? [];
@@ -404,19 +407,18 @@ export class Studio {
   };
 
   private updateCursor(e: PointerEvent) {
-    const over = this.gesture?.kind === 'write' ? 'paper' : this.hit(e.clientX, e.clientY);
-    const brushy = e.pointerType === 'mouse' && !this.replay && (over === 'paper' || over === 'ink' || this.gesture?.kind === 'stir');
+    const g = this.gesture;
+    const over = g?.kind === 'write' ? 'paper' : this.hit(e.clientX, e.clientY);
+    const mouse = e.pointerType === 'mouse';
+    // Only a mouse hovers: a lifted finger or pen leaves the view clear.
+    const brushy = !this.replay && (g ? g.kind !== 'drag' : mouse && (over === 'paper' || over === 'ink' || over === 'dish'));
     this.canvas.style.cursor =
-      this.gesture?.kind === 'drag' ? 'grabbing' : brushy ? 'none' : over === 'stone' ? 'grab' : over === 'dish' ? 'pointer' : 'default';
-    this.showCursor(brushy ? { x: e.clientX, y: e.clientY } : null);
-  }
-
-  /** Moves the brush cursor directly; going through React here would add a frame of lag. */
-  private showCursor(at: { x: number; y: number } | null) {
-    const el = this.cursor;
-    if (!el) return;
-    el.style.opacity = at ? '1' : '0';
-    if (at) el.style.transform = `translate3d(${at.x}px, ${at.y}px, 0)`;
+      g?.kind === 'drag' ? 'grabbing' : brushy ? 'none' : over === 'stone' ? 'grab' : over === 'dish' ? 'pointer' : 'default';
+    if (this.replay) return;
+    if (brushy) {
+      this.held.hold(e.clientX, e.clientY, !g ? 'air' : over === 'ink' ? 'ink' : over === 'dish' ? 'water' : 'paper');
+    } else if (mouse) this.held.release(e.clientX, e.clientY);
+    else this.held.release();
   }
 
   private stirTo(x: number, y: number, t: number) {
@@ -470,11 +472,15 @@ export class Studio {
     };
   }
 
+  /** Brushes are sized for a desktop sheet; phones get proportionally smaller ones. */
+  private get brushScale() {
+    return Math.min(1.35, Math.max(0.55, Math.min(this.ink.w, this.ink.h) / 720));
+  }
+
   private beginStroke(e: PointerEvent) {
     const meta = {
       brush: this.state.brush,
-      // Brushes are sized for a desktop sheet; phones get proportionally smaller ones.
-      scale: Math.min(1.35, Math.max(0.55, Math.min(this.ink.w, this.ink.h) / 720)),
+      scale: this.brushScale,
       load: this.state.load,
       water: this.state.water,
       seed: Math.random(),
@@ -625,7 +631,7 @@ export class Studio {
     const replay = new Replay(this.strokes, speed, this.ink.takeCurrent(this.ink.full));
     this.replay = replay;
     this.ink.clear();
-    this.showCursor(null);
+    this.held.release();
     const mime = format && videoMime(format);
     if (format && mime) {
       const r = this.ratio;
@@ -652,7 +658,7 @@ export class Studio {
     this.ink.clear();
     this.ink.restore(r.finished, 1);
     r.finished.target.dispose();
-    this.showCursor(null);
+    this.held.release();
     this.sound.brush(0, 0, 0);
     this.set({ replay: null });
     const done = this.replayDone;
@@ -666,13 +672,13 @@ export class Studio {
 
   // ------------------------------------------------------------------ recording
 
-  /** Films the sheet with sound while the user writes. Resolves once stopped: true if a video was saved. */
+  /** Films the whole desk with sound while the user writes. Resolves once stopped: true if a video was saved. */
   async record(): Promise<boolean> {
     const format = liveFormat();
     if (!format || this.recorder || this.replay || this.state.status !== 'ready') return false;
     const r = this.ratio;
-    const { paper } = this.state.layout;
-    const recorder = new SheetRecorder(format, videoMime(format, true)!, paper.w * r, paper.h * r, this.sound.capture());
+    const { vw, vh } = this.state.layout;
+    const recorder = new SheetRecorder(format, videoMime(format, true)!, vw * r, vh * r, this.sound.capture());
     this.recorder = recorder;
     this.recorded = 0;
     this.set({ recording: 0 });
@@ -742,6 +748,7 @@ export class Studio {
     const data = await unpack(a.state);
     if (this.replay) this.stopReplay();
     this.gesture = null;
+    this.held.drop();
     this.set({ paper: a.paper });
     this.newSheet({ w: a.w, h: a.h });
     this.ink.writePacked(data, a.state.tw, a.state.th);
@@ -762,6 +769,35 @@ export class Studio {
 
   private get ratio() {
     return Math.min(devicePixelRatio || 1, QUALITY[this.quality].ratio);
+  }
+
+  /** What is being filmed, in CSS pixels. */
+  private get shot(): Rect | null {
+    const { paper, vw, vh } = this.state.layout;
+    const replayed = this.replay?.recorder;
+    if (replayed) return widen(paper, replayed.aspect);
+    return this.recorder && widen({ x: 0, y: 0, w: vw, h: vh }, this.recorder.aspect);
+  }
+
+  /** What the canvas shows: the window, and any desk beyond it that the film needs. */
+  private get view(): Rect {
+    const { vw, vh } = this.state.layout;
+    const window = { x: 0, y: 0, w: vw, h: vh };
+    const { shot } = this;
+    return shot ? union(window, shot) : window;
+  }
+
+  private get brushLook() {
+    const { state, ink } = this;
+    const { paper, vw, vh } = state.layout;
+    const b = this.replay?.brush;
+    const radius = b ? BRUSHES[b.stroke.brush].radius * b.stroke.scale : BRUSHES[state.brush].radius * this.brushScale;
+    return {
+      radius: (radius * paper.w) / ink.w,
+      load: b ? b.load : state.load,
+      water: b ? b.stroke.water : state.water,
+      maxLength: Math.min(vw, vh) * 0.52,
+    };
   }
 
   private quiet() {
@@ -801,8 +837,9 @@ export class Studio {
       const l = this.state.layout;
       if (this.fluid.active && !l.stone.hidden) for (let i = 0; i < Math.min(steps, 2); i++) this.fluid.step();
       if (this.state.snow || this.snow.active) {
-        const a = this.toPaper(0, 0);
-        const b = this.toPaper(l.vw, l.vh);
+        const f = this.view;
+        const a = this.toPaper(f.x, f.y);
+        const b = this.toPaper(f.x + f.w, f.y + f.h);
         for (let i = 0; i < Math.min(steps, 2); i++) {
           this.snow.step(this.state.snow, this.ink, [a.x, a.y, b.x, b.y], q.flakes);
         }
@@ -814,6 +851,8 @@ export class Studio {
     this.sound.stir(this.stirSpeed);
     this.stirSpeed *= Math.exp(-dt * 7);
     if (this.stirSpeed < 0.01) this.stirSpeed = 0;
+
+    if (this.held.update(elapsed, this.brushLook)) this.dirty = true;
 
     if (this.recorder) {
       // Film every frame, so pauses between strokes keep their length.
@@ -839,20 +878,30 @@ export class Studio {
     const { canvas } = this;
     const { layout, water } = this.state;
     const ratio = this.ratio;
-    const w = Math.max(1, Math.round(layout.vw * ratio));
-    const h = Math.max(1, Math.round(layout.vh * ratio));
+    const shot = this.shot;
+    const frame = this.view;
+    const w = Math.max(1, Math.round(frame.w * ratio));
+    const h = Math.max(1, Math.round(frame.h * ratio));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
+    // Whatever only the video needs hangs over the edges of the window.
+    const place = [frame.x, frame.y, frame.w, frame.h].map((v) => `${v}px`);
+    if (place.join() !== this.placed) {
+      this.placed = place.join();
+      const [left, top, width, height] = place;
+      Object.assign(canvas.style, { left, top, width, height });
+    }
     const exporting = this.replay?.recorder;
     this.scene.render({
-      layout, ratio, canvasW: w, canvasH: h,
+      layout, frame, ratio, canvasW: w, canvasH: h,
       ink: this.ink, snow: this.snow, fluid: this.fluid,
       dilute: water, light: this.light, time: now / 1000, lift: this.lift,
       hideStone: !!exporting,
+      brush: this.held.pose,
     });
-    (exporting ?? this.recorder)?.capture(canvas, layout.paper, ratio);
+    if (shot) (exporting ?? this.recorder)?.capture(canvas, { ...shot, x: shot.x - frame.x, y: shot.y - frame.y }, ratio);
   }
 
   /** Keeps a resting brush alive: no pointer events arrive, but ink still pools under it. */
@@ -860,6 +909,7 @@ export class Studio {
     const t = now - live.t0 - 12;
     if (t > live.last.t + 9) this.addSample(live, { ...live.last, t });
     const { engine } = live;
+    this.held.press = engine.press;
     this.sound.brush(engine.motion, engine.press, engine.dry);
     if (Math.abs(engine.load - this.state.load) > 0.004) this.set({ load: engine.load });
   }
@@ -868,11 +918,13 @@ export class Studio {
     const r = this.replay!;
     r.advance(dt * 1000, this.dabs);
     this.flush(null);
-    const { paper } = this.state.layout;
-    const p = r.position;
-    this.showCursor(
-      p && !r.recorder ? { x: paper.x + (p.x / this.ink.w) * paper.w, y: paper.y + (p.y / this.ink.h) * paper.h } : null,
-    );
+    const b = r.brush;
+    if (b) {
+      const { paper } = this.state.layout;
+      const x = paper.x + (b.x / this.ink.w) * paper.w;
+      this.held.hold(x, paper.y + (b.y / this.ink.h) * paper.h, b.press === null ? 'air' : 'paper');
+      if (b.press !== null) this.held.press = b.press;
+    } else this.held.release();
     const s = this.state.replay!;
     if (Math.abs(r.progress - s.progress) > 0.004 || (r.progress === 1 && s.progress !== 1)) {
       this.set({ replay: { ...s, progress: r.progress } });
@@ -889,11 +941,6 @@ export class Studio {
       this.quality++;
       this.slow = { ema: FRAME, frames: 0 };
     }
-  }
-
-  /** Brush width in CSS pixels, for sizing the cursor. */
-  static brushPixels(s: StudioState) {
-    return BRUSHES[s.brush].radius * Math.min(1.35, Math.max(0.55, Math.min(s.layout.paper.w, s.layout.paper.h) / 720));
   }
 }
 

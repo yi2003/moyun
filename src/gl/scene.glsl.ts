@@ -6,6 +6,8 @@ export const DESK_FS = `${NOISE}
 in vec2 vUv;
 out vec4 o;
 uniform vec2 uView;
+/** Part of the desk to draw; reaches past the view when a video needs more of it. */
+uniform vec4 uFrame;
 uniform vec4 uPaper;
 
 float sdBox(vec2 p, vec2 b) {
@@ -14,7 +16,7 @@ float sdBox(vec2 p, vec2 b) {
 }
 
 void main() {
-  vec2 p = vUv * uView;
+  vec2 p = uFrame.xy + vUv * uFrame.zw;
   float plankH = 176.0;
   float row = floor((p.y + 60.0) / plankH);
   float fy = mod(p.y + 60.0, plankH);
